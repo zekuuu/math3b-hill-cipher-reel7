@@ -1,0 +1,168 @@
+"""
+MATH 3B Group 2 - Reel 7: Code It
+Hill cipher with our own det, RREF and inverse, checked against NumPy.
+
+Shared system (from the group plan):
+    A = [[2,1,1],[1,2,0],[1,0,1]]   key matrix
+    x = [3,14,6]  -> "DOG"          (A=0, B=1, ..., Z=25)
+    b = A x = [26,31,9]  -> mod 26 = [0,5,9] -> "AFJ"
+
+Run:  python hill_cipher_reel7.py
+"""
+from fractions import Fraction   # exact math, no 0.9999999 rounding
+import numpy as np               # only used to CHECK our answers
+
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+# ---------------------------------------------------------------
+# 1) Our own determinant (cofactor expansion along row 1)
+# ---------------------------------------------------------------
+def minor(M, i, j):
+    """M with row i and column j removed."""
+    return [row[:j] + row[j + 1:] for k, row in enumerate(M) if k != i]
+
+
+def det(M):
+    if len(M) == 1:
+        return M[0][0]
+    if len(M) == 2:
+        return M[0][0] * M[1][1] - M[0][1] * M[1][0]
+    return sum((-1) ** j * M[0][j] * det(minor(M, 0, j)) for j in range(len(M)))
+
+
+# ---------------------------------------------------------------
+# 2) Our own RREF (Gauss-Jordan). Returns the RREF and pivot columns.
+# ---------------------------------------------------------------
+def rref(M):
+    R = [[Fraction(v) for v in row] for row in M]
+    rows, cols = len(R), len(R[0])
+    pivots, r = [], 0
+    for c in range(cols):
+        # find a row at or below r with a nonzero entry in column c
+        p = next((k for k in range(r, rows) if R[k][c] != 0), None)
+        if p is None:
+            continue                      # no pivot here -> free column
+        R[r], R[p] = R[p], R[r]           # swap rows
+        R[r] = [v / R[r][c] for v in R[r]]  # make the pivot 1
+        for k in range(rows):             # clear the rest of the column
+            if k != r and R[k][c] != 0:
+                f = R[k][c]
+                R[k] = [a - f * b for a, b in zip(R[k], R[r])]
+        pivots.append(c)
+        r += 1
+        if r == rows:
+            break
+    return R, pivots
+
+
+def rank(M):
+    return len(rref(M)[1])
+
+
+# ---------------------------------------------------------------
+# 3) Our own inverse using [A | I] -> [I | A^-1]
+#    Returns None for a singular matrix instead of crashing.
+# ---------------------------------------------------------------
+def inverse(M):
+    n = len(M)
+    aug = [list(M[i]) + [1 if i == j else 0 for j in range(n)] for i in range(n)]
+    R, pivots = rref(aug)
+    if pivots[:n] != list(range(n)):      # left side did not become I
+        return None
+    return [row[n:] for row in R]
+
+
+# ---------------------------------------------------------------
+# 4) Hill cipher mod 26
+# ---------------------------------------------------------------
+def to_nums(word):
+    return [LETTERS.index(ch) for ch in word.upper()]
+
+
+def to_word(nums):
+    return "".join(LETTERS[v % 26] for v in nums)
+
+
+def mat_vec(M, v):
+    return [sum(a * b for a, b in zip(row, v)) for row in M]
+
+
+def inverse_mod26(M):
+    """Key inverse mod 26. Needs gcd(det, 26) = 1, not just det != 0."""
+    d = det(M) % 26
+    try:
+        d_inv = pow(d, -1, 26)            # modular inverse of det
+    except ValueError:
+        return None                       # det shares a factor with 26
+    n = len(M)
+    # adjugate: adj[i][j] = (-1)^(i+j) * det(minor(M, j, i))
+    adj = [[(-1) ** (i + j) * det(minor(M, j, i)) for j in range(n)] for i in range(n)]
+    return [[(d_inv * adj[i][j]) % 26 for j in range(n)] for i in range(n)]
+
+
+def encrypt(key, word):
+    return to_word([v % 26 for v in mat_vec(key, to_nums(word))])
+
+
+def decrypt(key, word):
+    K_inv = inverse_mod26(key)
+    if K_inv is None:
+        raise ValueError("This key can't be undone mod 26 (gcd(det, 26) != 1).")
+    return to_word([v % 26 for v in mat_vec(K_inv, to_nums(word))])
+
+
+# ---------------------------------------------------------------
+# Demo + tests (this is what we show in the reel)
+# ---------------------------------------------------------------
+def show(label, M):
+    print(label)
+    for row in M:
+        print("   ", [str(v) for v in row])
+
+
+if __name__ == "__main__":
+    A = [[2, 1, 1], [1, 2, 0], [1, 0, 1]]
+    S = [[1, 2, 3], [2, 4, 6], [1, 0, 1]]  # singular: row 2 = 2 x row 1
+
+    print("=== Shared key A ===")
+    print("our det(A)   =", det(A), "| numpy:", round(np.linalg.det(A)))
+    print("our rank(A)  =", rank(A), "| numpy:", np.linalg.matrix_rank(A))
+    A_inv = inverse(A)
+    show("our A^-1 =", A_inv)
+    print("matches numpy inv?", np.allclose(np.array(A_inv, dtype=float), np.linalg.inv(A)))
+    print("A x A^-1 = I?     ", np.allclose(np.array(A) @ np.array(A_inv, dtype=float), np.eye(3)))
+
+    # RREF check: NumPy has no rref, so compare rank and the solution of Ax = b
+    b = [26, 31, 9]
+    R, piv = rref([row + [bi] for row, bi in zip(A, b)])
+    x_ours = [int(R[i][3]) for i in range(3)]
+    print("RREF of [A|b] gives x =", x_ours, "| pivots:", piv,
+          "| numpy solve:", np.linalg.solve(A, b).round().astype(int).tolist())
+
+    print("\n=== Singular case S ===")
+    print("our det(S) =", det(S), "| rank:", rank(S), "| numpy rank:", np.linalg.matrix_rank(S))
+    print("our inverse(S) ->", inverse(S), "(no crash, just no inverse)")
+
+    print("\n=== Hill cipher mod 26 ===")
+    show("A^-1 mod 26 =", inverse_mod26(A))
+    c = encrypt(A, "DOG")
+    print("encrypt DOG ->", c)
+    print("decrypt", c, "->", decrypt(A, c))
+
+    print("\nMyth check: det != 0 is NOT enough for mod 26")
+    B = [[2, 0], [0, 1]]                    # det = 2, fine in normal math
+    print("det(B) =", det(B), "| inverse mod 26:", inverse_mod26(B), "-> can't decrypt")
+
+    # quick self-tests
+    assert det(A) == 1 and rank(A) == 3
+    assert x_ours == [3, 14, 6]
+    assert encrypt(A, "DOG") == "AFJ" and decrypt(A, "AFJ") == "DOG"
+    for w in ["MATH", "CIPHER", "ZEAN"]:     # round-trip in blocks of 3
+        w = w + "X" * (-len(w) % 3)
+        enc = "".join(encrypt(A, w[i:i + 3]) for i in range(0, len(w), 3))
+        dec = "".join(decrypt(A, enc[i:i + 3]) for i in range(0, len(enc), 3))
+        assert dec == w, (w, enc, dec)
+    assert inverse(S) is None and det(S) == 0
+    assert inverse_mod26(B) is None
+    print("\nAll tests passed.")
